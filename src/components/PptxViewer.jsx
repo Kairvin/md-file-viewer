@@ -391,22 +391,32 @@ export default function PptxViewer({
     });
   }, [displayMode, activeSlideIndex]);
 
+  const getLatestSlidesSnapshot = useCallback(() => {
+    return slides.map((s, idx) => {
+      const el = slideRefs.current[idx];
+      if (!el) return s;
+      const cleanHtml = el.innerHTML.replace(/\u200B/g, '');
+      return s.slideHtml === cleanHtml ? s : { ...s, slideHtml: cleanHtml };
+    });
+  }, [slides]);
+
   // Debounced auto-save to IndexedDB
   const scheduleAutoSave = useCallback(() => {
     setHasEdits(true);
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(async () => {
       try {
-        // Collect current live HTML before writing
-        syncCurrentSlideHtml();
-        await savePlaygroundDraft(draftKey, slides);
+        const latestSlides = getLatestSlidesSnapshot();
+        setSlides(latestSlides);
+        await savePlaygroundDraft(draftKey, latestSlides);
+        setHasEdits(false);
         setIsJustSaved(true);
         setTimeout(() => setIsJustSaved(false), 2000);
       } catch (err) {
         console.error('Failed to auto-save presentation draft to IndexedDB:', err);
       }
     }, 1000);
-  }, [draftKey, slides, syncCurrentSlideHtml]);
+  }, [draftKey, getLatestSlidesSnapshot]);
 
   // Handle typing input inside slide
   const handleSlideInput = (slideIdx) => {
@@ -463,8 +473,9 @@ export default function PptxViewer({
   // Manual save to IndexedDB
   const handleSaveDraft = async () => {
     try {
-      syncCurrentSlideHtml();
-      await savePlaygroundDraft(draftKey, slides);
+      const latestSlides = getLatestSlidesSnapshot();
+      setSlides(latestSlides);
+      await savePlaygroundDraft(draftKey, latestSlides);
       setIsJustSaved(true);
       setHasEdits(false);
       setTimeout(() => setIsJustSaved(false), 2000);

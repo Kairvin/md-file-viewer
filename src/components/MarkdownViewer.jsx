@@ -22,7 +22,8 @@ import PlaygroundToolbar from './PlaygroundToolbar';
 import CommentPopover from './CommentPopover';
 import ConfirmModal from './ConfirmModal';
 import { showInAppAlert } from '../utils/alerts';
-import { safeStorage } from '../utils/storage';
+import { formatMermaidFormulas } from '../utils/formulaFormatter';
+import { safeStorage, savePlaygroundDraft, getPlaygroundDraft, clearPlaygroundDraft } from '../utils/storage';
 
 /**
  * Safely collect all text nodes intersecting a given range inside root.
@@ -781,8 +782,48 @@ export default function MarkdownViewer({
   const savedRangeForCommentRef = useRef(null);
   const [showResetModal, setShowResetModal] = useState(false);
 
-  // Storage key for saving Playground edits per file
+  // Storage keys for saving Playground edits per file (IndexedDB primary, localStorage legacy fallback)
   const storageKey = `md_playground_saved_${fileName}`;
+  const idbDraftKey = `md_draft_${fileName}`;
+  const [idbDraftHtml, setIdbDraftHtml] = useState(null);
+
+  // Load saved Playground draft from IndexedDB (migrating any legacy localStorage draft)
+  useEffect(() => {
+    let active = true;
+    if (!isPlayground) {
+      setIdbDraftHtml(null);
+      return () => { active = false; };
+    }
+
+    (async () => {
+      try {
+        const draft = await getPlaygroundDraft(idbDraftKey);
+        if (!active) return;
+        if (typeof draft === 'string' && draft.trim().length > 0) {
+          setIdbDraftHtml(sanitizePlaygroundHtml(draft));
+          return;
+        }
+
+        // Legacy fallback & automatic migration out of 5MB localStorage into IndexedDB
+        const legacySaved = safeStorage.getItem(storageKey);
+        if (legacySaved) {
+          const sanitized = sanitizePlaygroundHtml(legacySaved);
+          setIdbDraftHtml(sanitized);
+          const migrated = await savePlaygroundDraft(idbDraftKey, sanitized);
+          if (migrated) {
+            safeStorage.removeItem(storageKey);
+          }
+        } else {
+          setIdbDraftHtml(null);
+        }
+      } catch (err) {
+        console.warn('Failed to load markdown playground draft:', err);
+        if (active) setIdbDraftHtml(null);
+      }
+    })();
+
+    return () => { active = false; };
+  }, [isPlayground, idbDraftKey, storageKey, resetKey]);
 
   // When opening or switching to another markdown file, reset scroll position so the user starts at the top by default
   useEffect(() => {
@@ -829,19 +870,25 @@ export default function MarkdownViewer({
 
   // Active HTML for playground: loads saved draft if available, sanitizing legacy glitches
   const displayHtml = useMemo(() => {
-    if (isPlayground && typeof window !== 'undefined') {
-      const saved = safeStorage.getItem(storageKey);
-      if (saved) return sanitizePlaygroundHtml(saved);
+    if (isPlayground) {
+      if (idbDraftHtml !== null) return idbDraftHtml;
+      if (typeof window !== 'undefined') {
+        const saved = safeStorage.getItem(storageKey);
+        if (saved) return sanitizePlaygroundHtml(saved);
+      }
     }
     return sanitizePlaygroundHtml(html);
-  }, [isPlayground, storageKey, resetKey, html]);
+  }, [isPlayground, idbDraftHtml, storageKey, resetKey, html]);
 
   const hasRestoredDraft = useMemo(() => {
-    if (isPlayground && typeof window !== 'undefined') {
-      return Boolean(safeStorage.getItem(storageKey));
+    if (isPlayground) {
+      if (idbDraftHtml !== null) return true;
+      if (typeof window !== 'undefined') {
+        return Boolean(safeStorage.getItem(storageKey));
+      }
     }
     return false;
-  }, [isPlayground, storageKey, resetKey]);
+  }, [isPlayground, idbDraftHtml, storageKey, resetKey]);
 
   // Clean up any empty annotations or damaged list elements directly on paper DOM
   useEffect(() => {
@@ -971,17 +1018,23 @@ export default function MarkdownViewer({
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [resetKey, html, fileId, fileName]);
+  }, [resetKey, html, fileId, fileName, idbDraftHtml]);
 
-  // Core Save Playground Draft
-  const handleSavePlayground = useCallback((showIndicator = true) => {
+  // Core Save Playground Draft (persists to IndexedDB with safeStorage fallback)
+  const handleSavePlayground = useCallback(async (showIndicator = true) => {
     const paper = paperRef.current;
     if (!paper) return;
     const body = paper.querySelector('.markdown-body');
     if (!body) return;
 
     try {
-      safeStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
+      const cleanHtml = body.innerHTML.replace(/\u200B/g, '');
+      const savedInIdb = await savePlaygroundDraft(idbDraftKey, cleanHtml);
+      if (savedInIdb) {
+        safeStorage.removeItem(storageKey);
+      } else {
+        safeStorage.setItem(storageKey, cleanHtml);
+      }
       setHasEdits(false);
       onPlaygroundEditsChange?.(false);
       if (showIndicator) {
@@ -992,7 +1045,7 @@ export default function MarkdownViewer({
     } catch (err) {
       console.error('Failed to auto-save playground changes:', err);
     }
-  }, [storageKey, onPlaygroundEditsChange]);
+  }, [idbDraftKey, storageKey, onPlaygroundEditsChange]);
 
   // Auto-save debouncer: saves changes automatically so work is never lost
   const triggerAutoSave = useCallback((showIndicator = true, delay = 100) => {
@@ -1483,8 +1536,10 @@ export default function MarkdownViewer({
     setShowResetModal(true);
   };
 
-  const handleConfirmResetOriginal = () => {
+  const handleConfirmResetOriginal = async () => {
+    await clearPlaygroundDraft(idbDraftKey);
     safeStorage.removeItem(storageKey);
+    setIdbDraftHtml(null);
     setResetKey(prev => prev + 1);
     setHasEdits(false);
     onPlaygroundEditsChange?.(false);
@@ -1505,7 +1560,8 @@ export default function MarkdownViewer({
           const body = paper.querySelector('.markdown-body');
           if (body) {
             try {
-              safeStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
+              const cleanHtml = body.innerHTML.replace(/\u200B/g, '');
+              savePlaygroundDraft(idbDraftKey, cleanHtml);
             } catch (err) {
               console.error('Failed to sync on beforeunload:', err);
             }
@@ -1516,7 +1572,7 @@ export default function MarkdownViewer({
 
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isPlayground, storageKey]);
+  }, [isPlayground, idbDraftKey]);
 
   // Helper to exit mark / comment / color formatting boundary on ArrowRight or ArrowLeft
   const exitMarkBoundary = useCallback((forward = true) => {
@@ -1824,10 +1880,21 @@ export default function MarkdownViewer({
       if (!rawCode) return;
 
       const uniqueId = `mermaid-chart-${Date.now()}-${index}-${Math.floor(Math.random() * 1000)}`;
+      const formattedCode = formatMermaidFormulas(rawCode);
 
       try {
-        const { svg } = await mermaid.render(uniqueId, rawCode);
-        renderDiv.innerHTML = svg;
+        let svgResult;
+        try {
+          svgResult = await mermaid.render(uniqueId, formattedCode);
+        } catch (formattedErr) {
+          if (formattedCode !== rawCode) {
+            console.warn('Mermaid formatted formula render failed, falling back to raw syntax:', formattedErr);
+            svgResult = await mermaid.render(`${uniqueId}-raw`, rawCode);
+          } else {
+            throw formattedErr;
+          }
+        }
+        renderDiv.innerHTML = svgResult.svg;
         
         // Ensure SVG scales responsively on small and large viewports
         const svgEl = renderDiv.querySelector('svg');

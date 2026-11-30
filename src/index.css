@@ -1255,3 +1255,109 @@ del {
   }
 }
 
+/* -------------------------------------------------------------
+   READABLE MATH FORMULAS IN MARKDOWN & MERMAID CONCEPT MAPS
+---------------------------------------------------------------- */
+.markdown-body blockquote .katex,
+.markdown-body em .katex,
+.markdown-body i .katex {
+  font-style: normal;
+}
+
+.mermaid-container sub,
+.mermaid-container sup {
+  font-size: 0.72em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+  font-style: normal !important;
+}
+
+.mermaid-container sup {
+  top: -0.42em;
+}
+
+.mermaid-container sub {
+  bottom: -0.22em;
+}
+
+.mermaid-container .mm-math {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.08em;
+  font-style: normal !important;
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", KaTeX_Main, Georgia, serif;
+  font-size: 0.96em;
+  line-height: 1.25;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.mermaid-container .mm-math * {
+  font-style: normal !important;
+}
+
+.mermaid-container .mm-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  line-height: 1.1;
+  margin: 0 0.14em;
+  font-size: 0.9em;
+}
+
+.mermaid-container .mm-num {
+  display: block;
+  padding: 0 0.25em 0.12em;
+  border-bottom: 1.5px solid currentColor;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mermaid-container .mm-den {
+  display: block;
+  padding: 0.12em 0.25em 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mermaid-container .mm-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+  vertical-align: middle;
+  margin: 0 0.06em;
+}
+
+.mermaid-container .mm-rad {
+  display: inline-flex;
+  align-items: center;
+  font-size: 1.15em;
+  line-height: 1;
+  padding-right: 0.06em;
+  font-weight: 500;
+}
+
+.mermaid-container .mm-radicand {
+  display: inline-flex;
+  align-items: center;
+  border-top: 1.5px solid currentColor;
+  padding: 0.14em 0.2em 0.04em 0.12em;
+}
+
+.exporting-pdf .mermaid-container .mm-frac,
+.exporting-pdf .mermaid-container .mm-num,
+.exporting-pdf .mermaid-container .mm-den {
+  line-height: 1.12 !important;
+}
+
+.exporting-pdf .mermaid-container .mm-num {
+  border-bottom-color: #0f172a !important;
+}
+
+.exporting-pdf .mermaid-container .mm-radicand {
+  border-top-color: #0f172a !important;
+}
+
+

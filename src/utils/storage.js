@@ -70,7 +70,8 @@ export const safeStorage = {
   getItem(key) {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        return window.localStorage.getItem(key);
+        const val = window.localStorage.getItem(key);
+        if (val !== null) return val;
       }
     } catch {
       // SecurityError or restricted storage access
@@ -82,12 +83,14 @@ export const safeStorage = {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(key, strVal);
-        return;
+        memoryFallback.delete(`local:${key}`);
+        return true;
       }
     } catch {
       // SecurityError or QuotaExceededError
     }
     memoryFallback.set(`local:${key}`, strVal);
+    return false;
   },
   removeItem(key) {
     try {
