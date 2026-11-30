@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { downloadMarkdown } from '../utils/pdfExport';
 import { showInAppAlert } from '../utils/alerts';
+import { safeStorage } from '../utils/storage';
 
 export default function FileSidebar({
   // Markdown documents
@@ -96,7 +97,7 @@ export default function FileSidebar({
   const [filter, setFilter] = useState('');
   const [collapsedSections, setCollapsedSections] = useState(() => {
     try {
-      const saved = localStorage.getItem('sidebar_sections_collapsed');
+      const saved = safeStorage.getItem('sidebar_sections_collapsed');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -117,7 +118,7 @@ export default function FileSidebar({
 
   useEffect(() => {
     try {
-      localStorage.setItem('sidebar_sections_collapsed', JSON.stringify(collapsedSections));
+      safeStorage.setItem('sidebar_sections_collapsed', JSON.stringify(collapsedSections));
     } catch (e) {
       console.warn('Failed to persist collapsed sections:', e);
     }
@@ -130,7 +131,7 @@ export default function FileSidebar({
 
   const [collapsedFolders, setCollapsedFolders] = useState(() => {
     try {
-      const saved = localStorage.getItem('sidebar_folders_collapsed');
+      const saved = safeStorage.getItem('sidebar_folders_collapsed');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -143,7 +144,7 @@ export default function FileSidebar({
 
   useEffect(() => {
     try {
-      localStorage.setItem('sidebar_folders_collapsed', JSON.stringify(collapsedFolders));
+      safeStorage.setItem('sidebar_folders_collapsed', JSON.stringify(collapsedFolders));
     } catch (e) {
       console.warn('Failed to persist collapsed folders:', e);
     }
@@ -395,7 +396,8 @@ export default function FileSidebar({
   };
 
   const formatWordCount = (content = '') => {
-    const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+    const safeText = typeof content === 'string' ? content : '';
+    const words = safeText.trim() ? safeText.trim().split(/\s+/).length : 0;
     return `${words.toLocaleString()} words`;
   };
 
@@ -410,9 +412,9 @@ export default function FileSidebar({
 
   // Filter lists by search query
   const query = filter.toLowerCase().trim();
-  const filteredMd = resolvedMdFiles.filter(f => !query || f.name.toLowerCase().includes(query));
-  const filteredWord = wordFiles.filter(f => !query || f.name.toLowerCase().includes(query));
-  const filteredPptx = pptxFiles.filter(f => !query || f.name.toLowerCase().includes(query));
+  const filteredMd = resolvedMdFiles.filter(f => f && typeof f.name === 'string' && (!query || f.name.toLowerCase().includes(query)));
+  const filteredWord = wordFiles.filter(f => f && typeof f.name === 'string' && (!query || f.name.toLowerCase().includes(query)));
+  const filteredPptx = pptxFiles.filter(f => f && typeof f.name === 'string' && (!query || f.name.toLowerCase().includes(query)));
 
   // Batch selection helpers
   const getVisibleFiles = () => {

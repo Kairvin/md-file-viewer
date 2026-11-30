@@ -16,11 +16,19 @@ export function slugify(text) {
     .replace(/^-+|-+$/g, ''); // remove leading/trailing hyphens
 }
 
+function safeEncodeURIComponent(str) {
+  try {
+    return encodeURIComponent(str);
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Parse markdown and extract TOC + rendered HTML
  */
 export function parseMarkdown(markdownText) {
-  if (!markdownText) {
+  if (!markdownText || typeof markdownText !== 'string') {
     return { 
       html: '', 
       toc: [], 
@@ -68,7 +76,7 @@ export function parseMarkdown(markdownText) {
 
     // Dedicated handler for Mermaid Mind Maps, Flowcharts, and Diagrams
     if (cleanLang === 'mermaid') {
-      const encodedRaw = encodeURIComponent(text);
+      const encodedRaw = safeEncodeURIComponent(text);
       return `
         <div class="mermaid-container my-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 sm:p-7 shadow-lg transition-all" data-mermaid="${encodedRaw}">
           <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100 dark:border-slate-800/80 text-xs select-none">
@@ -122,7 +130,7 @@ export function parseMarkdown(markdownText) {
         .replace(/>/g, '&gt;');
     }
 
-    const encodedRaw = encodeURIComponent(text);
+    const encodedRaw = safeEncodeURIComponent(text);
 
     return `
       <div class="code-block-wrapper my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 text-slate-100 shadow-md">
@@ -217,12 +225,12 @@ export function parseMarkdown(markdownText) {
     }
   });
 
-  // 2. Process inline math: $...$ (ensure not double dollars or empty)
-  processed = processed.replace(/(?<!\$)\$([^\$\n]+?)\$(?!\$)/g, (_, math) => {
+  // 2. Process inline math: $...$ (ensure not double dollars or empty; avoid lookbehind for older Safari/WebView compatibility)
+  processed = processed.replace(/(^|[^$])\$([^\$\n]+?)\$(?!\$)/g, (_, prefix, math) => {
     try {
-      return katex.renderToString(math.trim(), { displayMode: false, throwOnError: false });
+      return prefix + katex.renderToString(math.trim(), { displayMode: false, throwOnError: false });
     } catch {
-      return `$${math}$`;
+      return `${prefix}$${math}$`;
     }
   });
 
@@ -287,12 +295,22 @@ export function parseMarkdown(markdownText) {
   });
 
   // Parse remaining markdown
-  const html = marked.parse(processed, {
-    renderer,
-    gfm: true,
-    breaks: true,
-    pedantic: false
-  });
+  let html = '';
+  try {
+    html = marked.parse(processed, {
+      renderer,
+      gfm: true,
+      breaks: true,
+      pedantic: false
+    });
+  } catch (err) {
+    console.error('Markdown parsing failed, falling back to plain preformatted text:', err);
+    const escaped = markdownText
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    html = `<pre class="p-4 rounded-xl bg-slate-100 dark:bg-slate-900 overflow-x-auto text-sm whitespace-pre-wrap">${escaped}</pre>`;
+  }
 
   return { html, toc, stats };
 }

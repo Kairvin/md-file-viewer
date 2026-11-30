@@ -13,48 +13,103 @@ function openDatabase() {
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve) => {
-    if (typeof window === 'undefined' || !window.indexedDB) {
-      console.warn('IndexedDB is not supported in this environment.');
+    try {
+      if (typeof window === 'undefined' || !window.indexedDB) {
+        console.warn('IndexedDB is not supported in this environment.');
+        resolve(null);
+        return;
+      }
+
+      const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+
+      request.onupgradeneeded = (event) => {
+        const db = event.target.result;
+
+        // Store 1: Documents & Presentations (metadata, raw buffer/HTML, format)
+        if (!db.objectStoreNames.contains('documents')) {
+          db.createObjectStore('documents', { keyPath: 'id' });
+        }
+
+        // Store 2: Playground Drafts & In-Place Edits
+        if (!db.objectStoreNames.contains('drafts')) {
+          db.createObjectStore('drafts', { keyPath: 'key' });
+        }
+
+        // Store 3: General App Settings & Active State
+        if (!db.objectStoreNames.contains('settings')) {
+          db.createObjectStore('settings', { keyPath: 'key' });
+        }
+      };
+
+      request.onsuccess = (event) => {
+        resolve(event.target.result);
+      };
+
+      request.onerror = (event) => {
+        console.warn('Failed to open IndexedDB:', event.target.error);
+        resolve(null);
+      };
+    } catch (err) {
+      console.warn('Synchronous error accessing IndexedDB:', err);
       resolve(null);
-      return;
     }
-
-    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
-
-    request.onupgradeneeded = (event) => {
-      const db = event.target.result;
-
-      // Store 1: Documents & Presentations (metadata, raw buffer/HTML, format)
-      if (!db.objectStoreNames.contains('documents')) {
-        db.createObjectStore('documents', { keyPath: 'id' });
-      }
-
-      // Store 2: Playground Drafts & In-Place Edits
-      if (!db.objectStoreNames.contains('drafts')) {
-        db.createObjectStore('drafts', { keyPath: 'key' });
-      }
-
-      // Store 3: General App Settings & Active State
-      if (!db.objectStoreNames.contains('settings')) {
-        db.createObjectStore('settings', { keyPath: 'key' });
-      }
-    };
-
-    request.onsuccess = (event) => {
-      resolve(event.target.result);
-    };
-
-    request.onerror = (event) => {
-      console.error('Failed to open IndexedDB:', event.target.error);
-      resolve(null);
-    };
   });
 
   return dbPromise;
 }
 
-// In-memory fallback if IndexedDB is blocked
+// In-memory fallback if IndexedDB or localStorage is blocked
 const memoryFallback = new Map();
+
+/**
+ * Safe localStorage wrapper that falls back to in-memory storage when
+ * localStorage is blocked (Incognito/Private mode, strict cookie settings,
+ * in-app WebViews) or full (QuotaExceededError).
+ */
+export const safeStorage = {
+  getItem(key) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage.getItem(key);
+      }
+    } catch {
+      // SecurityError or restricted storage access
+    }
+    return memoryFallback.get(`local:${key}`) ?? null;
+  },
+  setItem(key, value) {
+    const strVal = typeof value === 'string' ? value : String(value);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, strVal);
+        return;
+      }
+    } catch {
+      // SecurityError or QuotaExceededError
+    }
+    memoryFallback.set(`local:${key}`, strVal);
+  },
+  removeItem(key) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    memoryFallback.delete(`local:${key}`);
+  },
+  clear() {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.clear();
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    memoryFallback.clear();
+  }
+};
 
 /**
  * Get item from specified store
@@ -66,13 +121,16 @@ export async function getStorageItem(storeName, key) {
       return memoryFallback.get(`${storeName}:${key}`) ?? null;
     }
 
-    return new Promise((resolve) => {
+    return await new Promise((resolve) => {
       const transaction = db.transaction([storeName], 'readonly');
       const store = transaction.objectStore(storeName);
       const request = store.get(key);
 
-      request.onsuccess = () => resolve(request.result?.value ?? request.result ?? null);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => {
+        const res = request.result?.value ?? request.result;
+        resolve(res !== undefined ? res : (memoryFallback.get(`${storeName}:${key}`) ?? null));
+      };
+      request.onerror = () => resolve(memoryFallback.get(`${storeName}:${key}`) ?? null);
     });
   } catch (err) {
     console.warn(`Error getting ${storeName}/${key}:`, err);
@@ -88,10 +146,10 @@ export async function setStorageItem(storeName, key, value) {
     const db = await openDatabase();
     if (!db) {
       memoryFallback.set(`${storeName}:${key}`, value);
-      return;
+      return false;
     }
 
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const transaction = db.transaction([storeName], 'readwrite');
       const store = transaction.objectStore(storeName);
       const data = typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -100,15 +158,22 @@ export async function setStorageItem(storeName, key, value) {
 
       const request = store.put(data);
 
-      request.onsuccess = () => resolve(true);
+      request.onsuccess = () => {
+        memoryFallback.delete(`${storeName}:${key}`);
+        resolve(true);
+      };
       request.onerror = (event) => {
-        console.error(`Error writing ${storeName}/${key}:`, event.target.error);
+        console.warn(`Error writing ${storeName}/${key}:`, event.target.error);
+        reject(event.target.error);
+      };
+      transaction.onerror = (event) => {
         reject(event.target.error);
       };
     });
   } catch (err) {
     console.warn(`Error saving ${storeName}/${key}:`, err);
     memoryFallback.set(`${storeName}:${key}`, value);
+    return false;
   }
 }
 

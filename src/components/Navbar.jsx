@@ -70,7 +70,8 @@ export default function Navbar({
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
     if (file) {
-      const isText = file.name.endsWith('.md') || file.name.endsWith('.markdown') || file.name.endsWith('.txt') || (file.type && file.type.startsWith('text/'));
+      const lowerName = file.name.toLowerCase();
+      const isText = lowerName.endsWith('.md') || lowerName.endsWith('.markdown') || lowerName.endsWith('.txt') || (file.type && file.type.startsWith('text/'));
       if (!isText) {
         showInAppAlert(`The file "${file.name}" is not a supported Markdown or text document. Please choose a .md, .markdown, or .txt file.`, 'Unsupported File', 'warning');
         e.target.value = '';

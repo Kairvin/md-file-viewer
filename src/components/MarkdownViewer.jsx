@@ -22,6 +22,7 @@ import PlaygroundToolbar from './PlaygroundToolbar';
 import CommentPopover from './CommentPopover';
 import ConfirmModal from './ConfirmModal';
 import { showInAppAlert } from '../utils/alerts';
+import { safeStorage } from '../utils/storage';
 
 /**
  * Safely collect all text nodes intersecting a given range inside root.
@@ -829,7 +830,7 @@ export default function MarkdownViewer({
   // Active HTML for playground: loads saved draft if available, sanitizing legacy glitches
   const displayHtml = useMemo(() => {
     if (isPlayground && typeof window !== 'undefined') {
-      const saved = localStorage.getItem(storageKey);
+      const saved = safeStorage.getItem(storageKey);
       if (saved) return sanitizePlaygroundHtml(saved);
     }
     return sanitizePlaygroundHtml(html);
@@ -837,15 +838,20 @@ export default function MarkdownViewer({
 
   const hasRestoredDraft = useMemo(() => {
     if (isPlayground && typeof window !== 'undefined') {
-      return Boolean(localStorage.getItem(storageKey));
+      return Boolean(safeStorage.getItem(storageKey));
     }
     return false;
   }, [isPlayground, storageKey, resetKey]);
 
   // Clean up any empty annotations or damaged list elements directly on paper DOM
   useEffect(() => {
-    if (paperRef.current) {
-      cleanupEmptyAnnotationsInDom(paperRef.current);
+    try {
+      const body = paperRef.current?.querySelector('.markdown-body');
+      if (body) {
+        cleanupEmptyAnnotationsInDom(body);
+      }
+    } catch (err) {
+      console.warn('Skipped DOM annotation cleanup:', err);
     }
   }, [resetKey, displayHtml]);
 
@@ -975,7 +981,7 @@ export default function MarkdownViewer({
     if (!body) return;
 
     try {
-      localStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
+      safeStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
       setHasEdits(false);
       onPlaygroundEditsChange?.(false);
       if (showIndicator) {
@@ -1478,7 +1484,7 @@ export default function MarkdownViewer({
   };
 
   const handleConfirmResetOriginal = () => {
-    localStorage.removeItem(storageKey);
+    safeStorage.removeItem(storageKey);
     setResetKey(prev => prev + 1);
     setHasEdits(false);
     onPlaygroundEditsChange?.(false);
@@ -1499,7 +1505,7 @@ export default function MarkdownViewer({
           const body = paper.querySelector('.markdown-body');
           if (body) {
             try {
-              localStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
+              safeStorage.setItem(storageKey, body.innerHTML.replace(/\u200B/g, ''));
             } catch (err) {
               console.error('Failed to sync on beforeunload:', err);
             }
@@ -1780,27 +1786,32 @@ export default function MarkdownViewer({
     if (!container) return;
 
     const isDark = theme === 'github-dark' || theme === 'obsidian';
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: isDark ? 'dark' : (theme === 'sepia' ? 'neutral' : 'default'),
-      securityLevel: 'loose',
-      fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-      themeVariables: isDark ? {
-        darkMode: true,
-        background: '#0f172a',
-        primaryColor: '#3b82f6',
-        primaryTextColor: '#f8fafc',
-        primaryBorderColor: '#60a5fa',
-        lineColor: '#94a3b8',
-        secondaryColor: '#6366f1',
-        tertiaryColor: '#1e293b'
-      } : {
-        primaryColor: '#eff6ff',
-        primaryTextColor: '#1e293b',
-        primaryBorderColor: '#3b82f6',
-        lineColor: '#64748b'
-      }
-    });
+    try {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: isDark ? 'dark' : (theme === 'sepia' ? 'neutral' : 'default'),
+        securityLevel: 'loose',
+        fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+        themeVariables: isDark ? {
+          darkMode: true,
+          background: '#0f172a',
+          primaryColor: '#3b82f6',
+          primaryTextColor: '#f8fafc',
+          primaryBorderColor: '#60a5fa',
+          lineColor: '#94a3b8',
+          secondaryColor: '#6366f1',
+          tertiaryColor: '#1e293b'
+        } : {
+          primaryColor: '#eff6ff',
+          primaryTextColor: '#1e293b',
+          primaryBorderColor: '#3b82f6',
+          lineColor: '#64748b'
+        }
+      });
+    } catch (initErr) {
+      console.warn('Mermaid initialize failed:', initErr);
+      return;
+    }
 
     const mermaidContainers = container.querySelectorAll('.mermaid-container');
     if (mermaidContainers.length === 0) return;
@@ -1856,7 +1867,8 @@ export default function MarkdownViewer({
 
     const file = files[0];
     if (file && onDropFile) {
-      const isText = file.name.endsWith('.md') || file.name.endsWith('.markdown') || file.name.endsWith('.txt') || (file.type && file.type.startsWith('text/'));
+      const lowerName = file.name.toLowerCase();
+      const isText = lowerName.endsWith('.md') || lowerName.endsWith('.markdown') || lowerName.endsWith('.txt') || (file.type && file.type.startsWith('text/'));
       if (!isText) {
         showInAppAlert(`The file "${file.name}" is not a supported Markdown or text document. Please choose a .md, .markdown, or .txt file.`, 'Unsupported File', 'warning');
         return;

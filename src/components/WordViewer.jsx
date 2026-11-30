@@ -43,7 +43,7 @@ export default function WordViewer({
   onOpenTools
 }) {
   const [isPlayground, setIsPlayground] = useState(true);
-  const [activeHtml, setActiveHtml] = useState(html);
+  const [activeHtml, setActiveHtml] = useState(typeof html === 'string' ? html : '');
   const [hasEdits, setHasEdits] = useState(false);
   const [isJustSaved, setIsJustSaved] = useState(false);
   const [showResetModal, setShowResetModal] = useState(false);
@@ -84,7 +84,7 @@ export default function WordViewer({
   }, [fileName]);
 
   // Calculate word count and reading time
-  const plainText = (activeHtml || '').replace(/<[^>]+>/g, ' ');
+  const plainText = (typeof activeHtml === 'string' ? activeHtml : '').replace(/<[^>]+>/g, ' ');
   const words = plainText.trim().split(/\s+/).filter(Boolean).length;
   const readingTime = Math.max(1, Math.ceil(words / 200));
 

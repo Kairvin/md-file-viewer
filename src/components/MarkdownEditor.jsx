@@ -1,8 +1,9 @@
 import React, { useRef, useEffect } from 'react';
 import { FileCode, UploadCloud } from 'lucide-react';
 
-export default function MarkdownEditor({ content, onChange, onDropFile, onDropFiles, fileId, fileResetToken }) {
-  const lineCount = content.split('\n').length;
+export default function MarkdownEditor({ content = '', onChange, onDropFile, onDropFiles, fileId, fileResetToken }) {
+  const safeContent = typeof content === 'string' ? content : '';
+  const lineCount = safeContent.split('\n').length;
   const textareaRef = useRef(null);
 
   // When switching files, reset the editor scroll position and cursor to the top
@@ -11,7 +12,7 @@ export default function MarkdownEditor({ content, onChange, onDropFile, onDropFi
       textareaRef.current.scrollTop = 0;
       try {
         textareaRef.current.setSelectionRange(0, 0);
-      } catch (e) {}
+      } catch (e) { }
     }
   }, [fileId, fileResetToken]);
 
@@ -40,7 +41,7 @@ export default function MarkdownEditor({ content, onChange, onDropFile, onDropFi
   };
 
   return (
-    <div 
+    <div
       id="editor-panel"
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -68,7 +69,7 @@ export default function MarkdownEditor({ content, onChange, onDropFile, onDropFi
         {/* Textarea */}
         <textarea
           ref={textareaRef}
-          value={content}
+          value={safeContent}
           onChange={(e) => onChange(e.target.value)}
           placeholder="Type or paste Markdown here, or drag & drop a .md file..."
           className="flex-1 p-3 sm:p-4 bg-transparent outline-none resize-none font-mono text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-6 overflow-y-auto selection:bg-blue-500 selection:text-white"

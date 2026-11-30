@@ -14,7 +14,7 @@ import { parseDocxFile, SAMPLE_WORD_HTML } from './utils/docxParser';
 import { parsePptxFile, SAMPLE_PRESENTATION_SLIDES } from './utils/pptxParser';
 import { showInAppAlert } from './utils/alerts';
 import { printToPdf, downloadDirectPdf, downloadMarkdown, downloadHtml } from './utils/pdfExport';
-import { getStorageItem, setStorageItem, removeStorageItem, getPlaygroundDraft, clearPlaygroundDraft } from './utils/storage';
+import { getStorageItem, setStorageItem, removeStorageItem, getPlaygroundDraft, clearPlaygroundDraft, safeStorage } from './utils/storage';
 
 // Additional templates
 const TECH_TEMPLATE = `# Technical Architecture Document 📐
@@ -122,33 +122,49 @@ export default function App() {
   // Multi-file library state
   const [files, setFiles] = useState(() => {
     try {
-      const saved = localStorage.getItem('md_files_library');
+      const saved = safeStorage.getItem('md_files_library');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const sanitized = parsed
+            .filter(f => f && typeof f === 'object')
+            .map((f, idx) => ({
+              ...f,
+              id: f.id || `file-restored-${idx}-${Date.now()}`,
+              name: typeof f.name === 'string' && f.name.trim() ? f.name : `Document-${idx + 1}.md`,
+              content: typeof f.content === 'string' ? f.content : '',
+              createdAt: f.createdAt || Date.now(),
+              updatedAt: f.updatedAt || Date.now(),
+            }));
+          if (sanitized.length > 0) return sanitized;
+        }
       }
     } catch (e) {
       console.error('Error reading md_files_library:', e);
     }
     // Backward compatibility: preserve existing custom markdown if any
-    const legacyContent = localStorage.getItem('md_preview_content');
-    if (legacyContent && legacyContent.trim() && legacyContent !== SAMPLE_MARKDOWN) {
-      return [
-        {
-          id: 'file-migrated-1',
-          name: 'My-Document.md',
-          content: legacyContent,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-        ...DEFAULT_FILES,
-      ];
+    try {
+      const legacyContent = safeStorage.getItem('md_preview_content');
+      if (legacyContent && legacyContent.trim() && legacyContent !== SAMPLE_MARKDOWN) {
+        return [
+          {
+            id: 'file-migrated-1',
+            name: 'My-Document.md',
+            content: legacyContent,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          ...DEFAULT_FILES,
+        ];
+      }
+    } catch (e) {
+      console.error('Error reading legacy md_preview_content:', e);
     }
     return DEFAULT_FILES;
   });
 
   const [activeFileId, setActiveFileId] = useState(() => {
-    return localStorage.getItem('md_active_file_id') || 'sample-showcase';
+    return safeStorage.getItem('md_active_file_id') || 'sample-showcase';
   });
 
   const [fileResetToken, setFileResetToken] = useState(0);
@@ -161,10 +177,12 @@ export default function App() {
     return (typeof window !== 'undefined' && window.innerWidth < 768) ? 'preview' : 'split';
   });
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem('md_preview_theme') || 'modern';
+    const saved = safeStorage.getItem('md_preview_theme');
+    return ['modern', 'github-dark', 'sepia', 'obsidian'].includes(saved) ? saved : 'modern';
   });
   const [columnWidth, setColumnWidth] = useState(() => {
-    return localStorage.getItem('md_preview_width') || '95%';
+    const saved = safeStorage.getItem('md_preview_width');
+    return ['95%', '100%', 'wide', 'standard'].includes(saved) ? saved : '95%';
   });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showToc, setShowToc] = useState(false);
@@ -173,9 +191,9 @@ export default function App() {
 
   // Active Tool: 'markdown' | 'word' | 'pptx'
   const [activeTool, setActiveTool] = useState(() => {
-    const saved = localStorage.getItem('md_active_tool');
-    if (saved === 'pdf' || !saved) return 'markdown';
-    return saved;
+    const saved = safeStorage.getItem('md_active_tool');
+    if (saved === 'word' || saved === 'pptx') return saved;
+    return 'markdown';
   });
 
   const [showToolsModal, setShowToolsModal] = useState(false);
@@ -183,10 +201,13 @@ export default function App() {
   // Word Document library state
   const [wordFiles, setWordFiles] = useState(() => {
     try {
-      const saved = localStorage.getItem('docx_files_library');
+      const saved = safeStorage.getItem('docx_files_library');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const sanitized = parsed.filter(f => f && typeof f === 'object' && typeof f.name === 'string');
+          if (sanitized.length > 0) return sanitized;
+        }
       }
     } catch {}
     return [
@@ -199,13 +220,21 @@ export default function App() {
     ];
   });
   const [activeWordId, setActiveWordId] = useState(() => {
-    return localStorage.getItem('docx_active_id') || 'sample-word-brief';
+    return safeStorage.getItem('docx_active_id') || 'sample-word-brief';
   });
 
   const [wordData, setWordData] = useState(() => {
     try {
-      const saved = localStorage.getItem('docx_active_doc');
-      if (saved) return JSON.parse(saved);
+      const saved = safeStorage.getItem('docx_active_doc');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && typeof parsed.html === 'string') {
+          return {
+            fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'Document.docx',
+            html: parsed.html
+          };
+        }
+      }
     } catch {}
     return {
       fileName: 'Sample-Executive-Brief.docx',
@@ -216,10 +245,13 @@ export default function App() {
   // PowerPoint Presentation library state
   const [pptxFiles, setPptxFiles] = useState(() => {
     try {
-      const saved = localStorage.getItem('pptx_files_library');
+      const saved = safeStorage.getItem('pptx_files_library');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const sanitized = parsed.filter(f => f && typeof f === 'object' && typeof f.name === 'string');
+          if (sanitized.length > 0) return sanitized;
+        }
       }
     } catch {}
     return [
@@ -233,13 +265,21 @@ export default function App() {
     ];
   });
   const [activePptxId, setActivePptxId] = useState(() => {
-    return localStorage.getItem('pptx_active_id') || 'sample-pptx-arch';
+    return safeStorage.getItem('pptx_active_id') || 'sample-pptx-arch';
   });
 
   const [pptxData, setPptxData] = useState(() => {
     try {
-      const saved = localStorage.getItem('pptx_active_deck');
-      if (saved) return JSON.parse(saved);
+      const saved = safeStorage.getItem('pptx_active_deck');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.slides)) {
+          return {
+            fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'Presentation.pptx',
+            slides: parsed.slides
+          };
+        }
+      }
     } catch {}
     return {
       fileName: 'Sample-Architecture-Review.pptx',
@@ -249,15 +289,15 @@ export default function App() {
 
   // Sync active tool and active IDs to localStorage
   useEffect(() => {
-    localStorage.setItem('md_active_tool', activeTool);
+    safeStorage.setItem('md_active_tool', activeTool);
   }, [activeTool]);
 
   useEffect(() => {
-    localStorage.setItem('docx_active_id', activeWordId);
+    safeStorage.setItem('docx_active_id', activeWordId);
   }, [activeWordId]);
 
   useEffect(() => {
-    localStorage.setItem('pptx_active_id', activePptxId);
+    safeStorage.setItem('pptx_active_id', activePptxId);
   }, [activePptxId]);
 
   // In-App Confirmation & Alert Modal state
@@ -301,10 +341,10 @@ export default function App() {
   // Sidebar folders library state
   const [folders, setFolders] = useState(() => {
     try {
-      const saved = localStorage.getItem('document_folders_library');
+      const saved = safeStorage.getItem('document_folders_library');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return parsed.filter(f => f && typeof f === 'object' && f.id);
       }
     } catch {}
     return [];
@@ -312,7 +352,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('document_folders_library', JSON.stringify(folders));
+      safeStorage.setItem('document_folders_library', JSON.stringify(folders));
     } catch {}
   }, [folders]);
 
@@ -350,19 +390,19 @@ export default function App() {
         if (folder.category === 'markdown') {
           setFiles(prev => {
             const next = prev.map(file => file.folderId === folderId ? { ...file, folderId: null } : file);
-            try { localStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
+            try { safeStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
             return next;
           });
         } else if (folder.category === 'word') {
           setWordFiles(prev => {
             const next = prev.map(file => file.folderId === folderId ? { ...file, folderId: null } : file);
-            try { localStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
+            try { safeStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
             return next;
           });
         } else if (folder.category === 'pptx') {
           setPptxFiles(prev => {
             const next = prev.map(file => file.folderId === folderId ? { ...file, folderId: null } : file);
-            try { localStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
+            try { safeStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
             return next;
           });
         }
@@ -377,19 +417,19 @@ export default function App() {
     if (category === 'markdown') {
       setFiles(prev => {
         const next = prev.map(f => idSet.has(f.id) ? { ...f, folderId: targetFolderId } : f);
-        try { localStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
+        try { safeStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
         return next;
       });
     } else if (category === 'word') {
       setWordFiles(prev => {
         const next = prev.map(f => idSet.has(f.id) ? { ...f, folderId: targetFolderId } : f);
-        try { localStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
+        try { safeStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
         return next;
       });
     } else if (category === 'pptx') {
       setPptxFiles(prev => {
         const next = prev.map(f => idSet.has(f.id) ? { ...f, folderId: targetFolderId } : f);
-        try { localStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
+        try { safeStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
         return next;
       });
     }
@@ -399,15 +439,15 @@ export default function App() {
 
   // Active file derived from state
   const activeFile = useMemo(() => {
-    return files.find(f => f.id === activeFileId) || files[0] || {
+    return files.find(f => f && f.id === activeFileId) || files[0] || {
       id: 'default',
       name: 'Untitled.md',
       content: '',
     };
   }, [files, activeFileId]);
 
-  const content = activeFile.content;
-  const fileName = activeFile.name;
+  const content = typeof activeFile?.content === 'string' ? activeFile.content : '';
+  const fileName = typeof activeFile?.name === 'string' && activeFile.name ? activeFile.name : 'Untitled.md';
 
   // Make sure activeFileId tracks a valid file
   useEffect(() => {
@@ -416,10 +456,11 @@ export default function App() {
     }
   }, [activeFile, activeFileId]);
 
-  // Sync files library to localStorage
+  // Sync files library to localStorage (and clean up redundant legacy single-file key to preserve quota)
   useEffect(() => {
     try {
-      localStorage.setItem('md_files_library', JSON.stringify(files));
+      safeStorage.setItem('md_files_library', JSON.stringify(files));
+      safeStorage.removeItem('md_preview_content');
     } catch (e) {
       console.error('Failed to sync md_files_library:', e);
     }
@@ -427,22 +468,17 @@ export default function App() {
 
   // Sync active file ID to localStorage
   useEffect(() => {
-    localStorage.setItem('md_active_file_id', activeFileId);
+    safeStorage.setItem('md_active_file_id', activeFileId);
   }, [activeFileId]);
-
-  // Sync content to localStorage for backward compatibility
-  useEffect(() => {
-    localStorage.setItem('md_preview_content', content);
-  }, [content]);
 
   // Sync columnWidth to localStorage
   useEffect(() => {
-    localStorage.setItem('md_preview_width', columnWidth);
+    safeStorage.setItem('md_preview_width', columnWidth);
   }, [columnWidth]);
 
   // Sync theme to localStorage and HTML root
   useEffect(() => {
-    localStorage.setItem('md_preview_theme', theme);
+    safeStorage.setItem('md_preview_theme', theme);
     const root = document.documentElement;
     if (theme === 'github-dark' || theme === 'obsidian') {
       root.classList.add('dark');
@@ -680,7 +716,7 @@ export default function App() {
       variant: 'danger',
       onConfirm: () => {
         try {
-          localStorage.removeItem(`md_playground_saved_${fileToDelete.name}`);
+          safeStorage.removeItem(`md_playground_saved_${fileToDelete.name}`);
         } catch (e) {}
 
         const remaining = files.filter(f => f.id !== fileId);
@@ -710,18 +746,19 @@ export default function App() {
   };
 
   const handleOpenFile = (name, text) => {
-    const formattedName = name.endsWith('.md') || name.endsWith('.txt') || name.endsWith('.markdown') ? name : `${name}.md`;
+    const lowerName = name.toLowerCase();
+    const formattedName = lowerName.endsWith('.md') || lowerName.endsWith('.txt') || lowerName.endsWith('.markdown') ? name : `${name}.md`;
     const existing = files.find(f => f.name.toLowerCase() === formattedName.toLowerCase());
 
     const openDoc = (replaceExisting = false) => {
       if (existing && replaceExisting) {
         try {
-          localStorage.removeItem(`md_playground_saved_${existing.name}`);
+          safeStorage.removeItem(`md_playground_saved_${existing.name}`);
         } catch (e) {}
 
         setFiles(prev => {
           const next = prev.map(f => f.id === existing.id ? { ...f, content: text, updatedAt: Date.now() } : f);
-          try { localStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
+          try { safeStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
           return next;
         });
         setActiveFileId(existing.id);
@@ -740,7 +777,7 @@ export default function App() {
         };
         setFiles(prev => {
           const next = [newDoc, ...prev];
-          try { localStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
+          try { safeStorage.setItem('md_files_library', JSON.stringify(next)); } catch {}
           return next;
         });
         setActiveFileId(id);
@@ -873,7 +910,7 @@ export default function App() {
         html: SAMPLE_WORD_HTML
       };
       setWordData(sample);
-      try { localStorage.setItem('docx_active_doc', JSON.stringify(sample)); } catch {}
+      try { safeStorage.setItem('docx_active_doc', JSON.stringify(sample)); } catch {}
       return;
     }
 
@@ -885,7 +922,7 @@ export default function App() {
           html: stored.html
         };
         setWordData(doc);
-        try { localStorage.setItem('docx_active_doc', JSON.stringify(doc)); } catch {}
+        try { safeStorage.setItem('docx_active_doc', JSON.stringify(doc)); } catch {}
       }
     } catch (e) {
       console.error('Failed to load Word document from IndexedDB:', e);
@@ -907,7 +944,7 @@ export default function App() {
         let remaining = [];
         setWordFiles(prev => {
           remaining = prev.filter(f => f.id !== docId);
-          try { localStorage.setItem('docx_files_library', JSON.stringify(remaining)); } catch {}
+          try { safeStorage.setItem('docx_files_library', JSON.stringify(remaining)); } catch {}
           return remaining;
         });
         await removeStorageItem('documents', docId);
@@ -918,7 +955,7 @@ export default function App() {
           } else {
             setActiveWordId(null);
             setWordData({ fileName: '', html: '' });
-            try { localStorage.removeItem('docx_active_doc'); } catch {}
+            try { safeStorage.removeItem('docx_active_doc'); } catch {}
           }
         }
         closeConfirmModal();
@@ -930,7 +967,7 @@ export default function App() {
   const handleRenameWordFile = useCallback(async (docId, newName) => {
     setWordFiles(prev => {
       const next = prev.map(f => f.id === docId ? { ...f, name: newName, updatedAt: Date.now() } : f);
-      try { localStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
+      try { safeStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
       return next;
     });
     const stored = await getStorageItem('documents', docId);
@@ -970,13 +1007,13 @@ export default function App() {
             const next = (existing && replace)
               ? prev.map(f => f.id === docId ? newMeta : f)
               : [newMeta, ...prev.filter(f => f.name.toLowerCase() !== file.name.toLowerCase())];
-            try { localStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
+            try { safeStorage.setItem('docx_files_library', JSON.stringify(next)); } catch {}
             return next;
           });
 
           setActiveWordId(docId);
           setWordData({ fileName: file.name, html: result.html });
-          try { localStorage.setItem('docx_active_doc', JSON.stringify({ fileName: file.name, html: result.html })); } catch {}
+          try { safeStorage.setItem('docx_active_doc', JSON.stringify({ fileName: file.name, html: result.html })); } catch {}
           setActiveTool('word');
           showInAppAlert(
             (existing && replace)
@@ -1027,7 +1064,7 @@ export default function App() {
         slides: SAMPLE_PRESENTATION_SLIDES
       };
       setPptxData(sample);
-      try { localStorage.setItem('pptx_active_deck', JSON.stringify(sample)); } catch {}
+      try { safeStorage.setItem('pptx_active_deck', JSON.stringify(sample)); } catch {}
       return;
     }
 
@@ -1039,7 +1076,7 @@ export default function App() {
           slides: stored.slides
         };
         setPptxData(deck);
-        try { localStorage.setItem('pptx_active_deck', JSON.stringify(deck)); } catch {}
+        try { safeStorage.setItem('pptx_active_deck', JSON.stringify(deck)); } catch {}
       }
     } catch (e) {
       console.error('Failed to load PowerPoint deck from IndexedDB:', e);
@@ -1055,7 +1092,7 @@ export default function App() {
       html: SAMPLE_WORD_HTML
     };
     setWordData(sample);
-    try { localStorage.setItem('docx_active_doc', JSON.stringify(sample)); } catch {}
+    try { safeStorage.setItem('docx_active_doc', JSON.stringify(sample)); } catch {}
   }, []);
 
   // Delete PowerPoint Deck from library
@@ -1073,7 +1110,7 @@ export default function App() {
         let remaining = [];
         setPptxFiles(prev => {
           remaining = prev.filter(f => f.id !== deckId);
-          try { localStorage.setItem('pptx_files_library', JSON.stringify(remaining)); } catch {}
+          try { safeStorage.setItem('pptx_files_library', JSON.stringify(remaining)); } catch {}
           return remaining;
         });
         await removeStorageItem('documents', deckId);
@@ -1087,7 +1124,7 @@ export default function App() {
           } else {
             setActivePptxId(null);
             setPptxData({ fileName: '', slides: [] });
-            try { localStorage.removeItem('pptx_active_deck'); } catch {}
+            try { safeStorage.removeItem('pptx_active_deck'); } catch {}
           }
         }
         closeConfirmModal();
@@ -1115,7 +1152,7 @@ export default function App() {
           const filesToDelete = files.filter(f => mdSet.has(f.id));
           filesToDelete.forEach(f => {
             try {
-              localStorage.removeItem(`md_playground_saved_${f.name}`);
+              safeStorage.removeItem(`md_playground_saved_${f.name}`);
             } catch (e) {}
           });
 
@@ -1145,7 +1182,7 @@ export default function App() {
           let remainingWord = [];
           setWordFiles(prev => {
             remainingWord = prev.filter(f => !wordSet.has(f.id));
-            try { localStorage.setItem('docx_files_library', JSON.stringify(remainingWord)); } catch {}
+            try { safeStorage.setItem('docx_files_library', JSON.stringify(remainingWord)); } catch {}
             return remainingWord;
           });
 
@@ -1159,7 +1196,7 @@ export default function App() {
             } else {
               setActiveWordId(null);
               setWordData({ fileName: '', html: '' });
-              try { localStorage.removeItem('docx_active_doc'); } catch {}
+              try { safeStorage.removeItem('docx_active_doc'); } catch {}
             }
           }
         }
@@ -1171,7 +1208,7 @@ export default function App() {
           let remainingPptx = [];
           setPptxFiles(prev => {
             remainingPptx = prev.filter(f => !pptxSet.has(f.id));
-            try { localStorage.setItem('pptx_files_library', JSON.stringify(remainingPptx)); } catch {}
+            try { safeStorage.setItem('pptx_files_library', JSON.stringify(remainingPptx)); } catch {}
             return remainingPptx;
           });
 
@@ -1188,7 +1225,7 @@ export default function App() {
             } else {
               setActivePptxId(null);
               setPptxData({ fileName: '', slides: [] });
-              try { localStorage.removeItem('pptx_active_deck'); } catch {}
+              try { safeStorage.removeItem('pptx_active_deck'); } catch {}
             }
           }
         }
@@ -1202,7 +1239,7 @@ export default function App() {
   const handleRenamePptxFile = useCallback(async (deckId, newName) => {
     setPptxFiles(prev => {
       const next = prev.map(f => f.id === deckId ? { ...f, name: newName, updatedAt: Date.now() } : f);
-      try { localStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
+      try { safeStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
       return next;
     });
     const stored = await getStorageItem('documents', deckId);
@@ -1245,13 +1282,13 @@ export default function App() {
             const next = (existing && replace)
               ? prev.map(f => f.id === deckId ? newMeta : f)
               : [newMeta, ...prev.filter(f => f.name.toLowerCase() !== file.name.toLowerCase())];
-            try { localStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
+            try { safeStorage.setItem('pptx_files_library', JSON.stringify(next)); } catch {}
             return next;
           });
 
           setActivePptxId(deckId);
           setPptxData({ fileName: file.name, slides: result.slides });
-          try { localStorage.setItem('pptx_active_deck', JSON.stringify({ fileName: file.name, slides: result.slides })); } catch {}
+          try { safeStorage.setItem('pptx_active_deck', JSON.stringify({ fileName: file.name, slides: result.slides })); } catch {}
           setActiveTool('pptx');
           showInAppAlert(
             (existing && replace)
@@ -1301,7 +1338,7 @@ export default function App() {
       slides: SAMPLE_PRESENTATION_SLIDES
     };
     setPptxData(sample);
-    try { localStorage.setItem('pptx_active_deck', JSON.stringify(sample)); } catch {}
+    try { safeStorage.setItem('pptx_active_deck', JSON.stringify(sample)); } catch {}
   }, []);
 
   // Format category detector
@@ -1367,7 +1404,8 @@ export default function App() {
       const f = filesArray[i];
       try {
         const text = await f.text();
-        const formattedName = f.name.endsWith('.md') || f.name.endsWith('.txt') || f.name.endsWith('.markdown') ? f.name : `${f.name}.md`;
+        const lowerName = f.name.toLowerCase();
+        const formattedName = lowerName.endsWith('.md') || lowerName.endsWith('.txt') || lowerName.endsWith('.markdown') ? f.name : `${f.name}.md`;
         parsedDocs.push({
           name: formattedName,
           content: text,
@@ -1401,7 +1439,7 @@ export default function App() {
           if (existingIndex !== -1 && replaceDuplicates) {
             const existing = next[existingIndex];
             try {
-              localStorage.removeItem(`md_playground_saved_${existing.name}`);
+              safeStorage.removeItem(`md_playground_saved_${existing.name}`);
             } catch (e) {}
 
             next[existingIndex] = {
@@ -1426,7 +1464,7 @@ export default function App() {
         });
 
         const finalList = [...newDocsToAdd, ...next];
-        try { localStorage.setItem('md_files_library', JSON.stringify(finalList)); } catch {}
+        try { safeStorage.setItem('md_files_library', JSON.stringify(finalList)); } catch {}
         return finalList;
       });
 
@@ -1529,14 +1567,14 @@ export default function App() {
           }
         });
         const finalWordList = [...added, ...next];
-        try { localStorage.setItem('docx_files_library', JSON.stringify(finalWordList)); } catch {}
+        try { safeStorage.setItem('docx_files_library', JSON.stringify(finalWordList)); } catch {}
         return finalWordList;
       });
 
       const primaryDoc = newDocs[0];
       setActiveWordId(primaryDoc.id);
       setWordData({ fileName: primaryDoc.name, html: primaryDoc.html });
-      try { localStorage.setItem('docx_active_doc', JSON.stringify({ fileName: primaryDoc.name, html: primaryDoc.html })); } catch {}
+      try { safeStorage.setItem('docx_active_doc', JSON.stringify({ fileName: primaryDoc.name, html: primaryDoc.html })); } catch {}
       setActiveTool('word');
       showInAppAlert(
         `Successfully imported ${newDocs.length} Word ${newDocs.length === 1 ? 'document' : 'documents'}.`,
@@ -1633,14 +1671,14 @@ export default function App() {
           }
         });
         const finalPptxList = [...added, ...next];
-        try { localStorage.setItem('pptx_files_library', JSON.stringify(finalPptxList)); } catch {}
+        try { safeStorage.setItem('pptx_files_library', JSON.stringify(finalPptxList)); } catch {}
         return finalPptxList;
       });
 
       const primaryDeck = newDecks[0];
       setActivePptxId(primaryDeck.id);
       setPptxData({ fileName: primaryDeck.name, slides: primaryDeck.slides });
-      try { localStorage.setItem('pptx_active_deck', JSON.stringify({ fileName: primaryDeck.name, slides: primaryDeck.slides })); } catch {}
+      try { safeStorage.setItem('pptx_active_deck', JSON.stringify({ fileName: primaryDeck.name, slides: primaryDeck.slides })); } catch {}
       setActiveTool('pptx');
       showInAppAlert(
         `Successfully imported ${newDecks.length} PowerPoint ${newDecks.length === 1 ? 'presentation' : 'presentations'}.`,
