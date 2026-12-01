@@ -38,13 +38,30 @@ export function parseMarkdown(markdownText) {
   }
 
   const toc = [];
+  const normalizedText = markdownText.replace(/\r\n?/g, '\n');
 
   // Calculate statistics
-  const plainText = markdownText.replace(/[#*`~_\[\]()\-+>]/g, ' ').trim();
+  const plainText = normalizedText.replace(/[#*`~_\[\]()\-+>]/g, ' ').trim();
   const words = plainText ? plainText.split(/\s+/).filter(Boolean).length : 0;
-  const characters = markdownText.length;
+  const characters = normalizedText.length;
   const readTime = Math.max(1, Math.ceil(words / 200));
   const stats = { words, characters, readTime };
+
+  // Pre-allocate placeholder stores (also accessible inside renderer.code as a safety net against placeholder leaks)
+  const rawPlaceholders = [];
+  const katexPlaceholders = [];
+
+  const restoreKatexRawInCode = (str) => {
+    if (!str || !str.includes('@@KATEX')) return str;
+    let out = str;
+    for (let i = katexPlaceholders.length - 1; i >= 0; i--) {
+      const entry = katexPlaceholders[i];
+      const raw = entry?.raw ?? '';
+      out = out.split(`@@KATEXD_${i}@@`).join(raw);
+      out = out.split(`@@KATEXI_${i}@@`).join(raw);
+    }
+    return out;
+  };
 
   // Configure marked renderer
   const renderer = new marked.Renderer();
@@ -74,10 +91,11 @@ export function parseMarkdown(markdownText) {
   // Custom code renderer with syntax highlighting, copy button, and Mermaid diagram support
   renderer.code = function({ text, lang }) {
     const cleanLang = (lang || '').trim().toLowerCase();
+    const safeCodeText = restoreKatexRawInCode(text);
 
     // Dedicated handler for Mermaid Mind Maps, Flowcharts, and Diagrams
     if (cleanLang === 'mermaid') {
-      const encodedRaw = safeEncodeURIComponent(text);
+      const encodedRaw = safeEncodeURIComponent(safeCodeText);
       return `
         <div class="mermaid-container my-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-5 sm:p-7 shadow-lg transition-all" data-mermaid="${encodedRaw}">
           <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100 dark:border-slate-800/80 text-xs select-none">
@@ -108,7 +126,7 @@ export function parseMarkdown(markdownText) {
             </div>
           </div>
           <div class="mermaid-source hidden mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <pre class="p-3 bg-slate-950 text-slate-200 rounded-xl text-xs font-mono overflow-x-auto"><code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code></pre>
+            <pre class="p-3 bg-slate-950 text-slate-200 rounded-xl text-xs font-mono overflow-x-auto"><code>${safeCodeText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code></pre>
           </div>
         </div>
       `;
@@ -120,18 +138,18 @@ export function parseMarkdown(markdownText) {
     let highlighted;
     try {
       if (validLang) {
-        highlighted = hljs.highlight(text, { language: validLang, ignoreIllegals: true }).value;
+        highlighted = hljs.highlight(safeCodeText, { language: validLang, ignoreIllegals: true }).value;
       } else {
-        highlighted = hljs.highlightAuto(text).value;
+        highlighted = hljs.highlightAuto(safeCodeText).value;
       }
     } catch {
-      highlighted = text
+      highlighted = safeCodeText
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
     }
 
-    const encodedRaw = safeEncodeURIComponent(text);
+    const encodedRaw = safeEncodeURIComponent(safeCodeText);
 
     return `
       <div class="code-block-wrapper my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 text-slate-100 shadow-md">
@@ -214,11 +232,7 @@ export function parseMarkdown(markdownText) {
   };
 
   // Pre-process Math & GitHub Alerts before marked parsing
-  let processed = markdownText;
-
-  // Helpers to protect code blocks, inline code, URLs, and raw HTML tags from math formatting
-  const rawPlaceholders = [];
-  const katexPlaceholders = [];
+  let processed = normalizedText;
 
   const saveRawPlaceholder = (content) => {
     const id = `@@RAW_MD_${rawPlaceholders.length}@@`;
@@ -226,7 +240,7 @@ export function parseMarkdown(markdownText) {
     return id;
   };
 
-  const renderKatexPlaceholder = (latex, displayMode = false) => {
+  const renderKatexPlaceholder = (latex, displayMode = false, rawSource = null) => {
     const cleanLatex = (latex || '').trim();
     if (!cleanLatex) return '';
     try {
@@ -240,38 +254,48 @@ export function parseMarkdown(markdownText) {
         : rendered;
       const prefix = displayMode ? '@@KATEXD_' : '@@KATEXI_';
       const id = `${prefix}${katexPlaceholders.length}@@`;
-      katexPlaceholders.push(htmlContent);
+      katexPlaceholders.push({
+        html: htmlContent,
+        raw: rawSource !== null ? rawSource : cleanLatex
+      });
       return id;
     } catch {
       if (displayMode) {
         const id = `@@KATEXD_${katexPlaceholders.length}@@`;
-        katexPlaceholders.push(`<div class="text-red-500 font-mono text-sm">[Math Render Error]</div>`);
+        katexPlaceholders.push({
+          html: `<div class="text-red-500 font-mono text-sm">[Math Render Error]</div>`,
+          raw: rawSource !== null ? rawSource : cleanLatex
+        });
         return id;
       }
-      return cleanLatex;
+      return rawSource !== null ? rawSource : cleanLatex;
     }
   };
 
+  // Protect fenced code blocks at any list/blockquote indentation (including ```mermaid and ~~~ blocks)
   const maskFencedCodeBlocks = (input) => {
     const lines = input.split('\n');
     const out = [];
     let inFence = false;
     let fenceChar = '';
     let fenceLen = 0;
+    let hasBlockquotePrefix = false;
     let fenceLines = [];
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (!inFence) {
-        const openMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+        const openMatch = line.match(/^((?:[ \t]*>[ \t]*)*)([ \t]*)(`{3,}|~{3,})(.*)$/);
         if (openMatch) {
-          const marker = openMatch[1];
-          const info = openMatch[2] || '';
+          const bq = openMatch[1] || '';
+          const marker = openMatch[3];
+          const info = openMatch[4] || '';
           // CommonMark: backtick fence info string cannot contain backticks
           if (!(marker[0] === '`' && info.includes('`'))) {
             inFence = true;
             fenceChar = marker[0];
             fenceLen = marker.length;
+            hasBlockquotePrefix = bq.length > 0;
             fenceLines = [line];
             continue;
           }
@@ -279,10 +303,13 @@ export function parseMarkdown(markdownText) {
         out.push(line);
       } else {
         fenceLines.push(line);
-        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+        const closeRe = hasBlockquotePrefix
+          ? new RegExp(`^(?:[ \\t]*>[ \\t]*)*[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`)
+          : new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
         if (closeRe.test(line)) {
           out.push(saveRawPlaceholder(fenceLines.join('\n')));
           inFence = false;
+          hasBlockquotePrefix = false;
           fenceLines = [];
         }
       }
@@ -306,8 +333,9 @@ export function parseMarkdown(markdownText) {
   const restoreKatexPlaceholders = (input) => {
     let result = input.replace(/<p>\s*(@@KATEXD_\d+@@)\s*<\/p>/g, '$1');
     for (let i = katexPlaceholders.length - 1; i >= 0; i--) {
-      result = result.split(`@@KATEXD_${i}@@`).join(katexPlaceholders[i]);
-      result = result.split(`@@KATEXI_${i}@@`).join(katexPlaceholders[i]);
+      const htmlContent = katexPlaceholders[i]?.html ?? '';
+      result = result.split(`@@KATEXD_${i}@@`).join(htmlContent);
+      result = result.split(`@@KATEXI_${i}@@`).join(htmlContent);
     }
     return result;
   };
@@ -321,26 +349,26 @@ export function parseMarkdown(markdownText) {
   // 2. Process explicit display math: $$...$$ and \[...\]
   processed = processed.replace(/(^|[^\\])\$\$([\s\S]*?)\$\$/g, (match, prefix, math) => {
     if (!math.trim()) return match;
-    return prefix + renderKatexPlaceholder(math, true);
+    return prefix + renderKatexPlaceholder(math, true, `$$${math}$$`);
   });
   processed = processed.replace(/(^|[^\\])\\\[([\s\S]*?)\\\]/g, (match, prefix, math) => {
     if (!math.trim()) return match;
-    return prefix + renderKatexPlaceholder(math, true);
+    return prefix + renderKatexPlaceholder(math, true, `\\[${math}\\]`);
   });
 
   // 3. Process explicit inline math: \(...\) and $...$ (guarding currency like $50-$100)
   processed = processed.replace(/(^|[^\\])\\\(([^\n]*?)\\\)/g, (match, prefix, math) => {
     if (!math.trim()) return match;
-    return prefix + renderKatexPlaceholder(math, false);
+    return prefix + renderKatexPlaceholder(math, false, `\\(${math}\\)`);
   });
   processed = processed.replace(/(^|[^$\\])\$([^\s$\n]|[^\s$\n][^$\n]*?[^\s$\n])\$(?![\d$])/g, (match, prefix, math) => {
     if (!math.trim()) return match;
-    return prefix + renderKatexPlaceholder(math, false);
+    return prefix + renderKatexPlaceholder(math, false, `$${math}$`);
   });
 
   // 4. Enhance italic-wrapped, parenthesized, and ASCII/English formulas (e.g. *r_n = sqrt[...]*, r_H^2, rho_H + rho_L)
-  processed = enhanceMarkdownFormulas(processed, (latex, displayMode) =>
-    renderKatexPlaceholder(latex, displayMode)
+  processed = enhanceMarkdownFormulas(processed, (latex, displayMode, rawSource) =>
+    renderKatexPlaceholder(latex, displayMode, rawSource)
   );
 
   // 5. Restore protected code blocks, inline code, URLs, and HTML tags before marked parsing

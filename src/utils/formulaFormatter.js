@@ -85,7 +85,7 @@ function findEquationRhsEnd(str, startIdx) {
     const ch = str[i];
 
     if (depth === 0) {
-      if (ch === '\n' || ch === '\r' || ch === '|' || ch === '<' || ch === '>') break;
+      if (ch === '\n' || ch === '\r' || ch === '"' || ch === '|' || ch === '<' || ch === '>') break;
       if (ch === ',' || ch === ';' || ch === '!' || ch === '?') break;
       if (ch === ')' || ch === ']' || ch === '}') break;
 
@@ -371,7 +371,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
       // Ignore bold (**...**)
       if (inner.startsWith('*') || inner.endsWith('*')) return full;
       if (isPlausibleMathExpression(inner, true)) {
-        return prefix + renderKatex(asciiMathToLatex(inner), false);
+        return prefix + renderKatex(asciiMathToLatex(inner), false, `*${inner}*`);
       }
       return full;
     });
@@ -380,7 +380,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
     out = out.replace(/(^|[\s(>\[|:;,])_([^\n]+?)_(?=$|[\s)<\].,;:!?])/g, (full, prefix, inner) => {
       if (inner.startsWith('_') || inner.endsWith('_')) return full;
       if (isPlausibleMathExpression(inner, true) && /[=]/.test(inner)) {
-        return prefix + renderKatex(asciiMathToLatex(inner), false);
+        return prefix + renderKatex(asciiMathToLatex(inner), false, `_${inner}_`);
       }
       return full;
     });
@@ -388,7 +388,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
     // 3. Unwrapped full equations: LHS = RHS (e.g. r_n = sqrt[(rho_H*r_H^2 - rho_L*r_L^2)/(rho_H - rho_L)])
     // Uses balanced RHS scanning so prose words after the equation aren't swallowed into the formula
     {
-      const eqLhsRe = /(^|[\s(>\[|:;])((?:\\?[A-Za-z]+(?:_[A-Za-z0-9]+|\^[A-Za-z0-9]+)?(?:\s+[A-Za-z]{1,2})?))\s*=\s*/g;
+      const eqLhsRe = /(^|[\s"(>\[|:;])((?:\\?[A-Za-z]+(?:_[A-Za-z0-9]+|\^[A-Za-z0-9]+)?(?:\s+[A-Za-z]{1,2})?))\s*=\s*/g;
       let eqOut = '';
       let cursor = 0;
       let match;
@@ -411,7 +411,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
           isPlausibleMathExpression(candidate, true) &&
           /[+\-*/^_]|\bsqrt\s*[\[(]|\\/.test(cleanRhs)
         ) {
-          eqOut += out.slice(cursor, matchStart) + prefix + renderKatex(asciiMathToLatex(candidate), false);
+          eqOut += out.slice(cursor, matchStart) + prefix + renderKatex(asciiMathToLatex(candidate), false, candidate);
           cursor = rhsEnd;
           eqLhsRe.lastIndex = rhsEnd;
         }
@@ -422,7 +422,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
     // 4. Parenthesized math expressions without '=' like (rho_H + rho_L) or (r_H - r_L)
     out = out.replace(/\(([^()\n]{2,80})\)/g, (full, inner) => {
       if (isPlausibleMathExpression(inner, true) && !/[A-Za-z]{4,}/.test(inner.replace(/\b(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|rho|sigma|tau|phi|psi|omega|Delta|Sigma|Omega|sqrt|sin|cos|tan|log|exp|max|min)\b/g, ''))) {
-        return '(' + renderKatex(asciiMathToLatex(inner), false) + ')';
+        return '(' + renderKatex(asciiMathToLatex(inner), false, inner) + ')';
       }
       return full;
     });
@@ -432,7 +432,7 @@ export function enhanceMarkdownFormulas(markdown, renderKatex) {
       /(^|[^A-Za-z0-9_@\\])((?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Sigma|Phi|Psi|Omega|[A-Za-z])_[A-Za-z0-9]{1,4}(?:\^-?[A-Za-z0-9]+)?|(?:[A-Za-z]{1,2}|[0-9]+(?:\.[0-9]+)?)\^-?[0-9A-Za-z]+)(?=$|[^A-Za-z0-9_@])/g,
       (full, prefix, token) => {
         if (/^@@/.test(token)) return full;
-        return prefix + renderKatex(asciiMathToLatex(token), false);
+        return prefix + renderKatex(asciiMathToLatex(token), false, token);
       }
     );
 
@@ -477,9 +477,12 @@ function formatMermaidMathExpr(rawExpr, useHtml = true, useRichFraction = true) 
       if (e2 === -1) break;
       const num = expr.slice(p1 + 1, e1);
       const den = expr.slice(p2 + 1, e2);
+      const formattedNum = formatMermaidInlineTokens(num, useHtml);
+      const formattedDen = formatMermaidInlineTokens(den, useHtml);
+      const wrapInline = (s) => (/[+\-−]/.test(s) ? `(${s})` : s);
       const repl = useHtml && useRichFraction
-        ? `<span class='mm-frac'><span class='mm-num'>${formatMermaidInlineTokens(num, true)}</span><span class='mm-den'>${formatMermaidInlineTokens(den, true)}</span></span>`
-        : `(${formatMermaidInlineTokens(num, useHtml)}) / (${formatMermaidInlineTokens(den, useHtml)})`;
+        ? `<span class='mm-frac'><span class='mm-num'>${formattedNum}</span><span class='mm-den'>${formattedDen}</span></span>`
+        : `${wrapInline(formattedNum)} / ${wrapInline(formattedDen)}`;
       expr = expr.slice(0, idx) + repl + expr.slice(e2 + 1);
     }
   }
@@ -699,16 +702,30 @@ export function formatMermaidFormulas(rawCode) {
 
     let updated = line;
 
-    // 1. Format quoted labels "..." (node labels, edge labels |"..."|, subgraph titles)
+    // 1. Format quoted pipe edge labels |"..."| compactly so tall stacked fractions never clip inside arrow boxes
+    const quotedEdgeTokens = [];
+    updated = updated.replace(/\|"([^"]*)"\|/g, (_, inner) => {
+      const formatted = formatMermaidLabelText(inner, useHtml, false);
+      const token = `@@MM_EDGE_${quotedEdgeTokens.length}@@`;
+      quotedEdgeTokens.push(`|"${formatted}"|`);
+      return token;
+    });
+
+    // 2. Format remaining quoted labels "..." (node labels, subgraph titles)
     updated = updated.replace(/"([^"]*)"/g, (_, inner) => {
       return `"${formatMermaidLabelText(inner, useHtml, useRichFraction)}"`;
     });
 
-    // 2. Format unquoted pipe edge labels |...|
+    // 3. Format unquoted pipe edge labels |...|
     updated = updated.replace(/\|([^|"\n]+)\|/g, (_, inner) => {
       const formatted = formatMermaidLabelText(inner, useHtml, false);
       return `|"${formatted}"|`;
     });
+
+    // Restore quoted edge labels after unquoted/node quote passes
+    for (let k = quotedEdgeTokens.length - 1; k >= 0; k--) {
+      updated = updated.split(`@@MM_EDGE_${k}@@`).join(quotedEdgeTokens[k]);
+    }
 
     // 3. Format unquoted node labels like A[Neutral Zone: r_n = ...] or B(Wall Layer r_H)
     // Carefully scan for node brackets/parens outside already-quoted segments
