@@ -230,8 +230,8 @@ export async function getAllStorageItems(storeName) {
 
 // Playground draft helpers
 export async function savePlaygroundDraft(documentKey, content) {
-  if (!documentKey) return;
-  await setStorageItem('drafts', `draft_${documentKey}`, {
+  if (!documentKey) return false;
+  return setStorageItem('drafts', `draft_${documentKey}`, {
     key: `draft_${documentKey}`,
     html: typeof content === 'string' ? content : JSON.stringify(content),
     data: content,

@@ -25,6 +25,17 @@ import { showInAppAlert } from '../utils/alerts';
 import { formatMermaidFormulas } from '../utils/formulaFormatter';
 import { safeStorage, savePlaygroundDraft, getPlaygroundDraft, clearPlaygroundDraft } from '../utils/storage';
 
+// Serialize Mermaid diagram rendering globally so concurrentStrictMode/theme/file switches cannot race
+let globalMermaidRenderQueue = Promise.resolve();
+
+function withRenderTimeout(promise, timeoutMs, timeoutMessage) {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
+}
+
 /**
  * Safely collect all text nodes intersecting a given range inside root.
  */
@@ -765,6 +776,7 @@ export default function MarkdownViewer({
   const [hasEdits, setHasEdits] = useState(false);
   const [resetKey, setResetKey] = useState(0);
   const [isJustSaved, setIsJustSaved] = useState(false);
+  const renderMermaidRef = useRef(null);
 
   // Comment popover state & selection range ref
   const [commentPopover, setCommentPopover] = useState({
@@ -785,22 +797,24 @@ export default function MarkdownViewer({
   // Storage keys for saving Playground edits per file (IndexedDB primary, localStorage legacy fallback)
   const storageKey = `md_playground_saved_${fileName}`;
   const idbDraftKey = `md_draft_${fileName}`;
-  const [idbDraftHtml, setIdbDraftHtml] = useState(null);
+  const [idbDraftState, setIdbDraftState] = useState({ key: null, html: null });
+  const idbDraftHtml = idbDraftState.key === idbDraftKey ? idbDraftState.html : null;
 
   // Load saved Playground draft from IndexedDB (migrating any legacy localStorage draft)
   useEffect(() => {
     let active = true;
+    const targetKey = idbDraftKey;
     if (!isPlayground) {
-      setIdbDraftHtml(null);
+      setIdbDraftState({ key: targetKey, html: null });
       return () => { active = false; };
     }
 
     (async () => {
       try {
-        const draft = await getPlaygroundDraft(idbDraftKey);
+        const draft = await getPlaygroundDraft(targetKey);
         if (!active) return;
         if (typeof draft === 'string' && draft.trim().length > 0) {
-          setIdbDraftHtml(sanitizePlaygroundHtml(draft));
+          setIdbDraftState({ key: targetKey, html: sanitizePlaygroundHtml(draft) });
           return;
         }
 
@@ -808,17 +822,17 @@ export default function MarkdownViewer({
         const legacySaved = safeStorage.getItem(storageKey);
         if (legacySaved) {
           const sanitized = sanitizePlaygroundHtml(legacySaved);
-          setIdbDraftHtml(sanitized);
-          const migrated = await savePlaygroundDraft(idbDraftKey, sanitized);
+          setIdbDraftState({ key: targetKey, html: sanitized });
+          const migrated = await savePlaygroundDraft(targetKey, sanitized);
           if (migrated) {
             safeStorage.removeItem(storageKey);
           }
         } else {
-          setIdbDraftHtml(null);
+          setIdbDraftState({ key: targetKey, html: null });
         }
       } catch (err) {
         console.warn('Failed to load markdown playground draft:', err);
-        if (active) setIdbDraftHtml(null);
+        if (active) setIdbDraftState({ key: targetKey, html: null });
       }
     })();
 
@@ -1254,6 +1268,7 @@ export default function MarkdownViewer({
     });
     setHasEdits(true);
     onPlaygroundEditsChange?.(true);
+    requestAnimationFrame(() => renderMermaidRef.current?.());
     triggerAutoSave(false, 400);
   };
 
@@ -1282,6 +1297,7 @@ export default function MarkdownViewer({
     });
     setHasEdits(true);
     onPlaygroundEditsChange?.(true);
+    requestAnimationFrame(() => renderMermaidRef.current?.());
     triggerAutoSave(false, 400);
   };
 
@@ -1539,7 +1555,7 @@ export default function MarkdownViewer({
   const handleConfirmResetOriginal = async () => {
     await clearPlaygroundDraft(idbDraftKey);
     safeStorage.removeItem(storageKey);
-    setIdbDraftHtml(null);
+    setIdbDraftState({ key: idbDraftKey, html: null });
     setResetKey(prev => prev + 1);
     setHasEdits(false);
     onPlaygroundEditsChange?.(false);
@@ -1834,89 +1850,164 @@ export default function MarkdownViewer({
 
     container.addEventListener('click', handleClick);
     return () => container.removeEventListener('click', handleClick);
-  }, [displayHtml, isPlayground]);
+  }, [displayHtml, isPlayground, resetKey]);
 
-  // Render Mermaid diagrams into visual SVG mind maps & flowcharts
-  useEffect(() => {
+  // Serialize Mermaid diagram rendering safely across React StrictMode, theme changes, Reset, and IDB draft loads
+  const renderMermaidDiagrams = useCallback((isCancelledFn = () => false) => {
     const container = containerRef.current;
     if (!container) return;
 
-    const isDark = theme === 'github-dark' || theme === 'obsidian';
-    try {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: isDark ? 'dark' : (theme === 'sepia' ? 'neutral' : 'default'),
-        securityLevel: 'loose',
-        fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-        themeVariables: isDark ? {
-          darkMode: true,
-          background: '#0f172a',
-          primaryColor: '#3b82f6',
-          primaryTextColor: '#f8fafc',
-          primaryBorderColor: '#60a5fa',
-          lineColor: '#94a3b8',
-          secondaryColor: '#6366f1',
-          tertiaryColor: '#1e293b'
-        } : {
-          primaryColor: '#eff6ff',
-          primaryTextColor: '#1e293b',
-          primaryBorderColor: '#3b82f6',
-          lineColor: '#64748b'
-        }
-      });
-    } catch (initErr) {
-      console.warn('Mermaid initialize failed:', initErr);
-      return;
-    }
-
-    const mermaidContainers = container.querySelectorAll('.mermaid-container');
+    const mermaidContainers = Array.from(container.querySelectorAll('.mermaid-container'));
     if (mermaidContainers.length === 0) return;
 
-    mermaidContainers.forEach(async (el, index) => {
-      const renderDiv = el.querySelector('.mermaid-render');
-      if (!renderDiv) return;
+    const currentTheme = theme;
+    const isDark = currentTheme === 'github-dark' || currentTheme === 'obsidian';
 
-      const rawCode = decodeURIComponent(el.getAttribute('data-mermaid') || '').trim();
-      if (!rawCode) return;
-
-      const uniqueId = `mermaid-chart-${Date.now()}-${index}-${Math.floor(Math.random() * 1000)}`;
-      const formattedCode = formatMermaidFormulas(rawCode);
+    globalMermaidRenderQueue = globalMermaidRenderQueue.then(async () => {
+      if (isCancelledFn()) return;
 
       try {
-        let svgResult;
-        try {
-          svgResult = await mermaid.render(uniqueId, formattedCode);
-        } catch (formattedErr) {
-          if (formattedCode !== rawCode) {
-            console.warn('Mermaid formatted formula render failed, falling back to raw syntax:', formattedErr);
-            svgResult = await mermaid.render(`${uniqueId}-raw`, rawCode);
-          } else {
-            throw formattedErr;
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: isDark ? 'dark' : (currentTheme === 'sepia' ? 'neutral' : 'default'),
+          securityLevel: 'loose',
+          fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+          themeVariables: isDark ? {
+            darkMode: true,
+            background: '#0f172a',
+            primaryColor: '#3b82f6',
+            primaryTextColor: '#f8fafc',
+            primaryBorderColor: '#60a5fa',
+            lineColor: '#94a3b8',
+            secondaryColor: '#6366f1',
+            tertiaryColor: '#1e293b'
+          } : {
+            primaryColor: '#eff6ff',
+            primaryTextColor: '#1e293b',
+            primaryBorderColor: '#3b82f6',
+            lineColor: '#64748b'
           }
-        }
-        renderDiv.innerHTML = svgResult.svg;
-        
-        // Ensure SVG scales responsively on small and large viewports
-        const svgEl = renderDiv.querySelector('svg');
-        if (svgEl) {
-          svgEl.style.maxWidth = '100%';
-          svgEl.style.height = 'auto';
-          svgEl.classList.add('rounded-lg', 'transition-all');
-        }
-      } catch (err) {
-        console.warn('Mermaid render error for chart', index, err);
-        renderDiv.innerHTML = `
-          <div class="w-full p-3 sm:p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-mono">
-            <div class="font-bold flex items-center gap-1.5 mb-1.5">
-              <span>⚠️ Could not render diagram visually:</span>
-            </div>
-            <div class="text-[11px] opacity-90 mb-2">${err?.message || 'Syntax issue in diagram'}</div>
-            <pre class="p-2 sm:p-3 bg-slate-900 text-slate-200 rounded-lg overflow-x-auto text-xs leading-5"><code>${rawCode.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code></pre>
-          </div>
-        `;
+        });
+      } catch (initErr) {
+        console.warn('Mermaid initialize failed:', initErr);
+        return;
       }
+
+      for (let index = 0; index < mermaidContainers.length; index++) {
+        if (isCancelledFn()) return;
+
+        const el = mermaidContainers[index];
+        if (!el || !el.isConnected) continue;
+
+        const renderDiv = el.querySelector('.mermaid-render');
+        if (!renderDiv || !renderDiv.isConnected) continue;
+
+        // Skip diagrams already rendered cleanly in this exact theme
+        if (
+          renderDiv.getAttribute('data-rendered-theme') === currentTheme &&
+          renderDiv.querySelector('svg') &&
+          !renderDiv.querySelector('.animate-spin')
+        ) {
+          continue;
+        }
+
+        let rawCode = '';
+        const uniqueId = `mermaid-chart-${Date.now()}-${index}-${Math.floor(Math.random() * 10000)}`;
+
+        try {
+          rawCode = decodeURIComponent(el.getAttribute('data-mermaid') || '').trim();
+          if (!rawCode) {
+            renderDiv.innerHTML = `<div class="text-slate-400 text-xs py-4">Empty Mermaid diagram</div>`;
+            continue;
+          }
+
+          let formattedCode = rawCode;
+          try {
+            formattedCode = formatMermaidFormulas(rawCode);
+          } catch (formatErr) {
+            console.warn('Formula formatting skipped for Mermaid diagram:', formatErr);
+            formattedCode = rawCode;
+          }
+
+          let svgResult;
+          try {
+            svgResult = await withRenderTimeout(
+              mermaid.render(uniqueId, formattedCode),
+              12000,
+              'Diagram rendering timed out'
+            );
+          } catch (formattedErr) {
+            try { document.getElementById(`d${uniqueId}`)?.remove(); } catch {}
+            if (formattedCode !== rawCode) {
+              console.warn('Mermaid formatted formula render failed, falling back to raw syntax:', formattedErr);
+              const fallbackId = `${uniqueId}-raw`;
+              try {
+                svgResult = await withRenderTimeout(
+                  mermaid.render(fallbackId, rawCode),
+                  12000,
+                  'Diagram fallback rendering timed out'
+                );
+              } catch (rawErr) {
+                try { document.getElementById(`d${fallbackId}`)?.remove(); } catch {}
+                throw rawErr;
+              }
+            } else {
+              throw formattedErr;
+            }
+          }
+
+          if (isCancelledFn() || !renderDiv.isConnected) return;
+          if (!svgResult?.svg) {
+            throw new Error('Mermaid returned empty SVG');
+          }
+
+          renderDiv.innerHTML = svgResult.svg;
+          renderDiv.setAttribute('data-rendered-theme', currentTheme);
+
+          // Ensure SVG scales responsively on small and large viewports
+          const svgEl = renderDiv.querySelector('svg');
+          if (svgEl) {
+            svgEl.style.maxWidth = '100%';
+            svgEl.style.height = 'auto';
+            svgEl.classList.add('rounded-lg', 'transition-all');
+          }
+        } catch (err) {
+          if (isCancelledFn() || !renderDiv.isConnected) continue;
+          console.warn('Mermaid render error for chart', index, err);
+          renderDiv.removeAttribute('data-rendered-theme');
+          const safeMsg = (err?.message || 'Syntax issue in diagram')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          const safeSource = (rawCode || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+          renderDiv.innerHTML = `
+            <div class="w-full p-3 sm:p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-mono">
+              <div class="font-bold flex items-center gap-1.5 mb-1.5">
+                <span>⚠️ Could not render diagram visually:</span>
+              </div>
+              <div class="text-[11px] opacity-90 mb-2">${safeMsg}</div>
+              <pre class="p-2 sm:p-3 bg-slate-900 text-slate-200 rounded-lg overflow-x-auto text-xs leading-5"><code>${safeSource}</code></pre>
+            </div>
+          `;
+        }
+      }
+    }).catch((queueErr) => {
+      console.warn('Mermaid render queue recovered from error:', queueErr);
     });
-  }, [html, theme]);
+  }, [theme]);
+
+  // Render Mermaid diagrams into visual SVG mind maps & flowcharts whenever rendered HTML, mode, theme, or reset state updates
+  useEffect(() => {
+    renderMermaidRef.current = renderMermaidDiagrams;
+    let cancelled = false;
+    renderMermaidDiagrams(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [displayHtml, theme, isPlayground, resetKey, renderMermaidDiagrams]);
 
   const handleDragOver = (e) => {
     e.preventDefault();
