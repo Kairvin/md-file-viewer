@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import mermaid from 'mermaid';
 import { 
   ZoomIn, 
   ZoomOut, 
@@ -23,18 +22,11 @@ import CommentPopover from './CommentPopover';
 import ConfirmModal from './ConfirmModal';
 import { showInAppAlert } from '../utils/alerts';
 import { formatMermaidFormulas } from '../utils/formulaFormatter';
+import { renderMermaidSafe } from '../utils/mermaidRuntime';
 import { safeStorage, savePlaygroundDraft, getPlaygroundDraft, clearPlaygroundDraft } from '../utils/storage';
 
-// Serialize Mermaid diagram rendering globally so concurrentStrictMode/theme/file switches cannot race
+// Serialize Mermaid diagram rendering globally so concurrent StrictMode/theme/file switches cannot race
 let globalMermaidRenderQueue = Promise.resolve();
-
-function withRenderTimeout(promise, timeoutMs, timeoutMessage) {
-  let timerId;
-  const timeoutPromise = new Promise((_, reject) => {
-    timerId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-  });
-  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
-}
 
 /**
  * Safely collect all text nodes intersecting a given range inside root.
@@ -1811,7 +1803,7 @@ export default function MarkdownViewer({
         return;
       }
 
-      // 2. Mermaid source toggle button
+      // 2. Mermaid source toggle & retry buttons
       const toggleBtn = e.target.closest('.mermaid-toggle-btn');
       if (toggleBtn) {
         const parent = toggleBtn.closest('.mermaid-container');
@@ -1821,6 +1813,24 @@ export default function MarkdownViewer({
             sourceBlock.classList.toggle('hidden');
           }
         }
+        return;
+      }
+
+      const retryBtn = e.target.closest('.mermaid-retry-btn');
+      if (retryBtn) {
+        const parent = retryBtn.closest('.mermaid-container');
+        const renderDiv = parent?.querySelector('.mermaid-render');
+        if (renderDiv) {
+          renderDiv.removeAttribute('data-rendered-theme');
+          renderDiv.innerHTML = `
+            <div class="text-slate-400 text-xs flex items-center gap-2">
+              <span class="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin"></span>
+              <span>Retrying concept map...</span>
+            </div>
+          `;
+          renderMermaidRef.current?.();
+        }
+        return;
       }
 
       // 3. Comment click handler
@@ -1861,37 +1871,9 @@ export default function MarkdownViewer({
     if (mermaidContainers.length === 0) return;
 
     const currentTheme = theme;
-    const isDark = currentTheme === 'github-dark' || currentTheme === 'obsidian';
 
     globalMermaidRenderQueue = globalMermaidRenderQueue.then(async () => {
       if (isCancelledFn()) return;
-
-      try {
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: isDark ? 'dark' : (currentTheme === 'sepia' ? 'neutral' : 'default'),
-          securityLevel: 'loose',
-          fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-          themeVariables: isDark ? {
-            darkMode: true,
-            background: '#0f172a',
-            primaryColor: '#3b82f6',
-            primaryTextColor: '#f8fafc',
-            primaryBorderColor: '#60a5fa',
-            lineColor: '#94a3b8',
-            secondaryColor: '#6366f1',
-            tertiaryColor: '#1e293b'
-          } : {
-            primaryColor: '#eff6ff',
-            primaryTextColor: '#1e293b',
-            primaryBorderColor: '#3b82f6',
-            lineColor: '#64748b'
-          }
-        });
-      } catch (initErr) {
-        console.warn('Mermaid initialize failed:', initErr);
-        return;
-      }
 
       for (let index = 0; index < mermaidContainers.length; index++) {
         if (isCancelledFn()) return;
@@ -1929,32 +1911,7 @@ export default function MarkdownViewer({
             formattedCode = rawCode;
           }
 
-          let svgResult;
-          try {
-            svgResult = await withRenderTimeout(
-              mermaid.render(uniqueId, formattedCode),
-              12000,
-              'Diagram rendering timed out'
-            );
-          } catch (formattedErr) {
-            try { document.getElementById(`d${uniqueId}`)?.remove(); } catch {}
-            if (formattedCode !== rawCode) {
-              console.warn('Mermaid formatted formula render failed, falling back to raw syntax:', formattedErr);
-              const fallbackId = `${uniqueId}-raw`;
-              try {
-                svgResult = await withRenderTimeout(
-                  mermaid.render(fallbackId, rawCode),
-                  12000,
-                  'Diagram fallback rendering timed out'
-                );
-              } catch (rawErr) {
-                try { document.getElementById(`d${fallbackId}`)?.remove(); } catch {}
-                throw rawErr;
-              }
-            } else {
-              throw formattedErr;
-            }
-          }
+          const svgResult = await renderMermaidSafe(uniqueId, formattedCode, rawCode, currentTheme, 12000);
 
           if (isCancelledFn() || !renderDiv.isConnected) return;
           if (!svgResult?.svg) {
@@ -1985,8 +1942,9 @@ export default function MarkdownViewer({
             .replace(/>/g, '&gt;');
           renderDiv.innerHTML = `
             <div class="w-full p-3 sm:p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-mono">
-              <div class="font-bold flex items-center gap-1.5 mb-1.5">
+              <div class="font-bold flex items-center justify-between gap-2 mb-1.5">
                 <span>⚠️ Could not render diagram visually:</span>
+                <button type="button" class="mermaid-retry-btn px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-sans font-semibold transition-colors cursor-pointer">Retry</button>
               </div>
               <div class="text-[11px] opacity-90 mb-2">${safeMsg}</div>
               <pre class="p-2 sm:p-3 bg-slate-900 text-slate-200 rounded-lg overflow-x-auto text-xs leading-5"><code>${safeSource}</code></pre>
